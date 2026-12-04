@@ -534,6 +534,12 @@ private:
 	Sample freqToBand(Sample f) const {
 		return stft.freqToBin(f);
 	}
+	// Expected phase advance of a (possibly fractional) band over one interval.
+	// Used for both the output rotation and the input twist, so the two cancel exactly.
+	Complex bandAdvance(Sample band) const {
+		double cycles = double(bandToFreq(band))*stft.defaultInterval();
+		return std::polar(Sample(1), Sample(2*M_PI*(cycles - std::floor(cycles))));
+	}
 	
 	struct Band {
 		Complex input, prevInput{0};
@@ -644,15 +650,11 @@ private:
 				int channel = int(step);
 				auto bins = bandsForChannel(channel);
 
-				Complex rot = std::polar(Sample(1), bandToFreq(0)*stft.defaultInterval()*Sample(2*M_PI));
-				Sample freqStep = bandToFreq(1) - bandToFreq(0);
-				Complex rotStep = std::polar(Sample(1), freqStep*stft.defaultInterval()*Sample(2*M_PI));
-				 
+				// Only the output is rotated here. The prediction removes the input's expected advance
+				// at the exact (fractional) input bin, instead of rotating prevInput per integer bin.
 				for (int b = 0; b < bands; ++b) {
 					auto &bin = bins[b];
-					bin.output = _impl::mul(bin.output, rot);
-					bin.prevInput = _impl::mul(bin.prevInput, rot);
-					rot = _impl::mul(rot, rotStep);
+					bin.output = _impl::mul(bin.output, bandAdvance(Sample(b)));
 				}
 				return;
 			}
@@ -712,6 +714,10 @@ private:
 				auto &outputBin = bins[b];
 				Complex prevInput = getFractional<&Band::prevInput>(c, lowIndex, fracIndex);
 				Complex freqTwist = _impl::mul<true>(prediction.input, prevInput);
+				// Remove the expected advance of the fractional input bin itself. Rotating each integer bin
+				// before interpolating (neighbours differ by ~90 degrees per interval with presetDefault)
+				// bends the measured advance and detunes steady tones by up to ~5 cents.
+				freqTwist = _impl::mul<true>(freqTwist, bandAdvance(mapPoint.inputBin));
 				Complex phase = _impl::mul(outputBin.output, freqTwist);
 				outputBin.output = phase/(std::max(prevEnergy, prediction.energy) + noiseFloor);
 			}
